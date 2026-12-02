@@ -57,6 +57,7 @@ document.addEventListener('DOMContentLoaded', () => {
             document.head.appendChild(faviconLink);
         }
         faviconLink.href = faviconCanvas.toDataURL('image/png');
+        syncLink();
     };
 
     // Event Listeners
@@ -111,6 +112,65 @@ document.addEventListener('DOMContentLoaded', () => {
     const blockFiltersContainer = document.getElementById('blockFilters');
     const searchResultsContainer = document.getElementById('searchResults');
 
+    // Store only overrides: the untouched generator needs no query parameter.
+    const fields = {
+        glyph: charInput, color: colorInput, bg: bgColorInput,
+        rotation: rotationInput, keyword: keywordInput, prefix: codepointInput
+    };
+    let blockMode = 'exclude';
+    let blockNames = new Set();
+
+    function restoreLink() {
+        const params = new URLSearchParams(location.search);
+        for (const [key, input] of Object.entries(fields)) {
+            let value = params.get(key);
+            if (value === null) continue;
+            if (key === 'glyph' && value !== '') {
+                const parts = value.split('-');
+                if (parts.length > input.maxLength || !parts.every(hex => /^[\da-f]{1,6}$/i.test(hex))) continue;
+                const points = parts.map(hex => parseInt(hex, 16));
+                if (points.some(cp => cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))) continue;
+                value = String.fromCodePoint(...points);
+            }
+            if (input.type === 'color') value = '#' + value;
+            if (input.maxLength >= 0 && value.length > input.maxLength) continue;
+            if (input.type === 'color' && !/^#[\da-f]{6}$/i.test(value)) continue;
+            if (input.type === 'range' && (!/^\d+$/.test(value) ||
+                +value < +input.min || +value > +input.max)) continue;
+            input.value = value;
+        }
+        hexInput.value = colorInput.value.toUpperCase();
+        bgHexInput.value = bgColorInput.value.toUpperCase();
+        if (params.get('transparent') === '0') bgTransparent.checked = false;
+        for (const mode of ['include', 'exclude']) {
+            if (params.has(mode)) {
+                blockMode = mode;
+                blockNames = new Set(params.getAll(mode).filter(Boolean));
+                break;
+            }
+        }
+    }
+
+    function syncLink() {
+        const url = new URL(location.href);
+        const params = url.searchParams;
+        for (const [key, input] of Object.entries(fields)) {
+            params.delete(key);
+            if (input.value === input.defaultValue) continue;
+            let value = input.value;
+            if (key === 'glyph') value = [...value].map(c => c.codePointAt(0).toString(16).toUpperCase()).join('-');
+            if (input.type === 'color') value = value.slice(1);
+            params.set(key, value);
+        }
+        params.delete('transparent');
+        if (!bgTransparent.checked) params.set('transparent', '0');
+        params.delete('include');
+        params.delete('exclude');
+        if (blockMode === 'include' && !blockNames.size) params.append('include', '');
+        for (const name of blockNames) params.append(blockMode, name);
+        if (url.href !== location.href) history.replaceState(history.state, '', url);
+    }
+
     // Debounce Utility
     function debounce(func, wait) {
         let timeout;
@@ -162,7 +222,7 @@ document.addEventListener('DOMContentLoaded', () => {
             isDataLoading = false;
         });
     }
-    loadData();
+
 
     const supportedBlocks = new Set();
 
@@ -197,12 +257,16 @@ document.addEventListener('DOMContentLoaded', () => {
                 <input type="checkbox" id="${safeId}" value="${block.name}" checked>
                 <label for="${safeId}">${block.name}</label>
             `;
+            div.querySelector('input').checked = (blockMode === 'include') === blockNames.has(block.name);
             blockFiltersContainer.appendChild(div);
         });
     }
 
     // Handle Checkbox Changes
-    blockFiltersContainer.addEventListener('change', () => {
+    blockFiltersContainer.addEventListener('change', ({ target }) => {
+        if (target.checked === (blockMode === 'include')) blockNames.add(target.value);
+        else blockNames.delete(target.value);
+        syncLink();
         // Just re-render results based on current query and new checkbox state
         // We don't re-filter the block list visibility on checkbox change, only on text query change
         filterAndRenderResults();
@@ -213,6 +277,9 @@ document.addEventListener('DOMContentLoaded', () => {
         e.preventDefault();
         const checkboxes = blockFiltersContainer.querySelectorAll('input[type="checkbox"]');
         checkboxes.forEach(cb => cb.checked = true);
+        blockMode = 'exclude';
+        blockNames.clear();
+        syncLink();
         filterAndRenderResults();
     });
 
@@ -220,6 +287,9 @@ document.addEventListener('DOMContentLoaded', () => {
         e.preventDefault();
         const checkboxes = blockFiltersContainer.querySelectorAll('input[type="checkbox"]');
         checkboxes.forEach(cb => cb.checked = false);
+        blockMode = 'include';
+        blockNames.clear();
+        syncLink();
         filterAndRenderResults();
     });
 
@@ -297,8 +367,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const debouncedSearch = debounce(performSearch, 300);
-    keywordInput.addEventListener('input', debouncedSearch);
-    codepointInput.addEventListener('input', debouncedSearch);
+    for (const input of [keywordInput, codepointInput]) {
+        input.addEventListener('input', () => {
+            syncLink();
+            debouncedSearch();
+        });
+    }
 
     let currentMatches = []; // Store matches to avoid re-searching when only toggling blocks
 
@@ -432,8 +506,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // --- END SEARCH LOGIC ---
 
-    // Initial draw
+    restoreLink();
     updatePreview();
+    loadData();
 
     downloadBtn.addEventListener('click', async () => {
         downloadBtn.disabled = true;
@@ -700,7 +775,7 @@ document.addEventListener('DOMContentLoaded', () => {
       /* Default dominant-baseline (auto/alphabetic) and text-anchor (start) are used */
     }
   </style>
-  <text x="${tx}" y="${ty}" transform="rotate(${rotation}, 50, 50)">${text}</text>
+  <text x="${tx}" y="${ty}" transform="rotate(${rotation}, 50, 50)">${text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}</text>
 </svg>`.trim();
     }
 });
