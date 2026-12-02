@@ -114,23 +114,25 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Store only overrides: the untouched generator needs no query parameter.
     const fields = {
-        char: charInput, color: colorInput, bg: bgColorInput,
+        glyph: charInput, color: colorInput, bg: bgColorInput,
         rotation: rotationInput, keyword: keywordInput, prefix: codepointInput
     };
     let blockMode = 'exclude';
     let blockNames = new Set();
 
     function restoreLink() {
-        let state;
-        try {
-            state = JSON.parse(new URL(location.href).searchParams.get('state'));
-        } catch {
-            return;
-        }
-        if (!state || typeof state !== 'object') return;
+        const params = new URLSearchParams(location.search);
         for (const [key, input] of Object.entries(fields)) {
-            const value = state[key];
-            if (typeof value !== 'string') continue;
+            let value = params.get(key);
+            if (value === null) continue;
+            if (key === 'glyph' && value !== '') {
+                const parts = value.split('-');
+                if (parts.length > input.maxLength || !parts.every(hex => /^[\da-f]{1,6}$/i.test(hex))) continue;
+                const points = parts.map(hex => parseInt(hex, 16));
+                if (points.some(cp => cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))) continue;
+                value = String.fromCodePoint(...points);
+            }
+            if (input.type === 'color') value = '#' + value;
             if (input.maxLength >= 0 && value.length > input.maxLength) continue;
             if (input.type === 'color' && !/^#[\da-f]{6}$/i.test(value)) continue;
             if (input.type === 'range' && (!/^\d+$/.test(value) ||
@@ -139,26 +141,33 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         hexInput.value = colorInput.value.toUpperCase();
         bgHexInput.value = bgColorInput.value.toUpperCase();
-        if (typeof state.transparent === 'boolean') bgTransparent.checked = state.transparent;
+        if (params.get('transparent') === '0') bgTransparent.checked = false;
         for (const mode of ['include', 'exclude']) {
-            if (Array.isArray(state[mode]) && state[mode].every(name => typeof name === 'string')) {
+            if (params.has(mode)) {
                 blockMode = mode;
-                blockNames = new Set(state[mode]);
+                blockNames = new Set(params.getAll(mode).filter(Boolean));
                 break;
             }
         }
     }
 
     function syncLink() {
-        const state = {};
-        for (const [key, input] of Object.entries(fields)) {
-            if (input.value !== input.defaultValue) state[key] = input.value;
-        }
-        if (bgTransparent.checked !== bgTransparent.defaultChecked) state.transparent = bgTransparent.checked;
-        if (blockMode === 'include' || blockNames.size) state[blockMode] = [...blockNames];
         const url = new URL(location.href);
-        if (Object.keys(state).length) url.searchParams.set('state', JSON.stringify(state));
-        else if (url.searchParams.has('state')) url.searchParams.delete('state');
+        const params = url.searchParams;
+        for (const [key, input] of Object.entries(fields)) {
+            params.delete(key);
+            if (input.value === input.defaultValue) continue;
+            let value = input.value;
+            if (key === 'glyph') value = [...value].map(c => c.codePointAt(0).toString(16).toUpperCase()).join('-');
+            if (input.type === 'color') value = value.slice(1);
+            params.set(key, value);
+        }
+        params.delete('transparent');
+        if (!bgTransparent.checked) params.set('transparent', '0');
+        params.delete('include');
+        params.delete('exclude');
+        if (blockMode === 'include' && !blockNames.size) params.append('include', '');
+        for (const name of blockNames) params.append(blockMode, name);
         if (url.href !== location.href) history.replaceState(history.state, '', url);
     }
 
