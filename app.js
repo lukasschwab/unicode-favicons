@@ -57,6 +57,7 @@ document.addEventListener('DOMContentLoaded', () => {
             document.head.appendChild(faviconLink);
         }
         faviconLink.href = faviconCanvas.toDataURL('image/png');
+        syncLink();
     };
 
     // Event Listeners
@@ -111,6 +112,56 @@ document.addEventListener('DOMContentLoaded', () => {
     const blockFiltersContainer = document.getElementById('blockFilters');
     const searchResultsContainer = document.getElementById('searchResults');
 
+    // Store only overrides: the untouched generator needs no query parameter.
+    const fields = {
+        char: charInput, color: colorInput, bg: bgColorInput,
+        rotation: rotationInput, keyword: keywordInput, prefix: codepointInput
+    };
+    let blockMode = 'exclude';
+    let blockNames = new Set();
+
+    function restoreLink() {
+        let state;
+        try {
+            state = JSON.parse(new URL(location.href).searchParams.get('state'));
+        } catch {
+            return;
+        }
+        if (!state || typeof state !== 'object') return;
+        for (const [key, input] of Object.entries(fields)) {
+            const value = state[key];
+            if (typeof value !== 'string') continue;
+            if (input.maxLength >= 0 && value.length > input.maxLength) continue;
+            if (input.type === 'color' && !/^#[\da-f]{6}$/i.test(value)) continue;
+            if (input.type === 'range' && (!/^\d+$/.test(value) ||
+                +value < +input.min || +value > +input.max)) continue;
+            input.value = value;
+        }
+        hexInput.value = colorInput.value.toUpperCase();
+        bgHexInput.value = bgColorInput.value.toUpperCase();
+        if (typeof state.transparent === 'boolean') bgTransparent.checked = state.transparent;
+        for (const mode of ['include', 'exclude']) {
+            if (Array.isArray(state[mode]) && state[mode].every(name => typeof name === 'string')) {
+                blockMode = mode;
+                blockNames = new Set(state[mode]);
+                break;
+            }
+        }
+    }
+
+    function syncLink() {
+        const state = {};
+        for (const [key, input] of Object.entries(fields)) {
+            if (input.value !== input.defaultValue) state[key] = input.value;
+        }
+        if (bgTransparent.checked !== bgTransparent.defaultChecked) state.transparent = bgTransparent.checked;
+        if (blockMode === 'include' || blockNames.size) state[blockMode] = [...blockNames];
+        const url = new URL(location.href);
+        if (Object.keys(state).length) url.searchParams.set('state', JSON.stringify(state));
+        else if (url.searchParams.has('state')) url.searchParams.delete('state');
+        if (url.href !== location.href) history.replaceState(history.state, '', url);
+    }
+
     // Debounce Utility
     function debounce(func, wait) {
         let timeout;
@@ -162,7 +213,7 @@ document.addEventListener('DOMContentLoaded', () => {
             isDataLoading = false;
         });
     }
-    loadData();
+
 
     const supportedBlocks = new Set();
 
@@ -197,12 +248,16 @@ document.addEventListener('DOMContentLoaded', () => {
                 <input type="checkbox" id="${safeId}" value="${block.name}" checked>
                 <label for="${safeId}">${block.name}</label>
             `;
+            div.querySelector('input').checked = (blockMode === 'include') === blockNames.has(block.name);
             blockFiltersContainer.appendChild(div);
         });
     }
 
     // Handle Checkbox Changes
-    blockFiltersContainer.addEventListener('change', () => {
+    blockFiltersContainer.addEventListener('change', ({ target }) => {
+        if (target.checked === (blockMode === 'include')) blockNames.add(target.value);
+        else blockNames.delete(target.value);
+        syncLink();
         // Just re-render results based on current query and new checkbox state
         // We don't re-filter the block list visibility on checkbox change, only on text query change
         filterAndRenderResults();
@@ -213,6 +268,9 @@ document.addEventListener('DOMContentLoaded', () => {
         e.preventDefault();
         const checkboxes = blockFiltersContainer.querySelectorAll('input[type="checkbox"]');
         checkboxes.forEach(cb => cb.checked = true);
+        blockMode = 'exclude';
+        blockNames.clear();
+        syncLink();
         filterAndRenderResults();
     });
 
@@ -220,6 +278,9 @@ document.addEventListener('DOMContentLoaded', () => {
         e.preventDefault();
         const checkboxes = blockFiltersContainer.querySelectorAll('input[type="checkbox"]');
         checkboxes.forEach(cb => cb.checked = false);
+        blockMode = 'include';
+        blockNames.clear();
+        syncLink();
         filterAndRenderResults();
     });
 
@@ -297,8 +358,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const debouncedSearch = debounce(performSearch, 300);
-    keywordInput.addEventListener('input', debouncedSearch);
-    codepointInput.addEventListener('input', debouncedSearch);
+    for (const input of [keywordInput, codepointInput]) {
+        input.addEventListener('input', () => {
+            syncLink();
+            debouncedSearch();
+        });
+    }
 
     let currentMatches = []; // Store matches to avoid re-searching when only toggling blocks
 
@@ -432,8 +497,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // --- END SEARCH LOGIC ---
 
-    // Initial draw
+    restoreLink();
     updatePreview();
+    loadData();
 
     downloadBtn.addEventListener('click', async () => {
         downloadBtn.disabled = true;
@@ -700,7 +766,7 @@ document.addEventListener('DOMContentLoaded', () => {
       /* Default dominant-baseline (auto/alphabetic) and text-anchor (start) are used */
     }
   </style>
-  <text x="${tx}" y="${ty}" transform="rotate(${rotation}, 50, 50)">${text}</text>
+  <text x="${tx}" y="${ty}" transform="rotate(${rotation}, 50, 50)">${text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}</text>
 </svg>`.trim();
     }
 });
